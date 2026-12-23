@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>学生作业互评系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5fb;color:#222b43;font:16px/1.55 system-ui}
+main{width:min(1040px,100% - 32px);margin:36px auto}h1{font-size:clamp(26px,6vw,40px)}
+section,article{background:white;border:1px solid #dbe1ef;border-radius:12px;padding:16px;margin:14px 0}
+nav,form,.actions{display:flex;flex-wrap:wrap;align-items:end;gap:8px}label{display:grid;gap:4px}
+input,select,textarea,button{font:inherit;padding:7px 10px;border:1px solid #aab6ce;border-radius:7px;background:white;color:inherit}
+textarea{max-width:100%;resize:vertical}button{cursor:pointer}button[aria-current=true],.primary{background:#394e98;color:white}
+button:disabled{opacity:.55;cursor:default}.error{color:#9d223b}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+ <h1>学生作业互评系统</h1>
+ <label>演示昵称<input v-model.trim="nickname" maxlength="80" :disabled="busy" @change="identityChanged"></label>
+ <p role="status" :class="{error:failed}">{{message}}</p>
+ <nav aria-label="功能模块">
+  <button v-for="(item,key) in modules" :key="key" :aria-current="String(tab===key)" :disabled="busy" @click="switchTo(key)">{{item.label}}</button>
+ </nav>
+ <section v-if="module.fields.length">
+  <h2>{{editing?'编辑':module.action}} · {{module.label}}</h2>
+  <form @submit.prevent="save">
+   <label v-for="f in module.fields" :key="f.key">{{f.label}}
+    <select v-if="f.ref" v-model="draft[f.key]" required><option value="" disabled>请选择</option>
+      <option v-for="row in data[f.ref]" :value="row.id" :key="row.id">{{caption(f.ref,row)}}</option>
+    </select>
+    <textarea v-else-if="f.long" v-model.trim="draft[f.key]" maxlength="3000" :required="!f.optional"></textarea>
+    <input v-else v-model.trim="draft[f.key]" :type="f.key==='score'?'number':'text'" :maxlength="f.max||150" min="0" max="100" step="1" required>
+   </label>
+   <button class="primary" :disabled="busy">{{editing?'保存':module.action}}</button>
+   <button v-if="editing" type="button" :disabled="busy" @click="reset">取消</button>
+  </form>
+ </section>
+ <section v-if="replying">
+  <h2>{{tab==='posts'?'论坛回复':'教师答疑'}}</h2>
+  <form @submit.prevent="saveReply">
+   <label>回复正文<textarea v-model.trim="replyText" maxlength="3000" required></textarea></label>
+   <button class="primary" :disabled="busy">提交回复</button>
+   <button type="button" :disabled="busy" @click="replying=null">取消</button>
+  </form>
+ </section>
+ <section>
+  <h2>{{module.label}}列表</h2>
+  <label>筛选记录<input type="search" v-model.trim="filter"></label>
+  <p v-if="!visible.length">暂无匹配记录</p>
+  <article v-for="row in visible" :key="row.id">
+   <strong>{{caption(tab,row)}}</strong>
+   <pre v-for="f in module.read" :key="f.key">{{f.label}} {{display(row,f)}}</pre>
+   <div class="actions">
+    <template v-if="module.editable">
+     <button :disabled="busy" @click="edit(row)">编辑</button><button :disabled="busy" @click="remove(row)">删除</button>
+    </template>
+    <button v-if="tab==='assignments'" :disabled="busy" @click="prefill('submissions','assignment_id',row.id)">提交答卷</button>
+    <button v-if="tab==='submissions'" :disabled="busy" @click="prefill('reviews','submission_id',row.id)">填写互评</button>
+    <button v-if="tab==='posts'||tab==='questions'" :disabled="busy" @click="openReply(row)">{{tab==='posts'?'回复帖子':'教师回复'}}</button>
+    <button v-if="tab==='mistakes'" :disabled="busy" @click="resolve(row)">{{row.resolved?'撤销订正':'标记已订正'}}</button>
+   </div>
+   <p v-if="tab==='posts'" v-for="reply in data.replies.filter(item=>item.post_id===row.id)" :key="reply.id">{{reply.author}}：{{reply.content}}</p>
+  </article>
+ </section>
+ </main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const f=(key,label,props={})=>({key,label,...props}), ref=(key,label,value)=>f(key,label,{ref:value}),
+ long=(key,label,optional=false)=>f(key,label,{long:true,optional});
+const course=ref('course_id','课程','courses'), title=f('title','标题'), content=long('content','正文'), score=f('score','分数');
+const modules={
+ courses:{label:'班级课程',action:'添加',editable:true,fields:[f('classroom','班级',{max:100}),title,f('teacher','教师昵称',{max:80})],read:[f('teacher','教师昵称')]},
+ assignments:{label:'作业信息',action:'发布',editable:true,fields:[course,title,content],read:[course,content]},
+ submissions:{label:'作业答卷',action:'交卷',identity:'student',fields:[ref('assignment_id','作业','assignments'),content],read:[content]},
+ reviews:{label:'作业互评',action:'提交互评',identity:'reviewer',fields:[ref('submission_id','答卷','submissions'),score,long('feedback','评语'),long('mistake','待订正内容（可选）',true)],read:[ref('submission_id','答卷','submissions'),score,long('feedback','评语'),long('mistake','待订正内容')]},
+ mistakes:{label:'错题本',fields:[],read:[long('mistake','待订正内容'),f('reviewer','互评人'),f('resolved','订正状态')]},
+ posts:{label:'学习论坛',action:'发帖',identity:'author',fields:[title,content],read:[f('author','发帖人'),content]},
+ grades:{label:'期末成绩',action:'登记',editable:true,fields:[course,f('student','学生昵称',{max:80}),score],read:[course,score,f('peer_average','互评平均分')]},
+ questions:{label:'教师答疑',action:'提问',identity:'student',fields:[course,content],read:[course,content,long('answer','教师回复')]},
+};
+Vue.createApp({
+ data:()=>({modules,tab:'courses',data:Object.fromEntries([...Object.keys(modules),'replies'].map(k=>[k,[]])),
+  nickname:'',editing:null,draft:{},replying:null,replyText:'',filter:'',busy:false,failed:false,message:''}),
+ computed:{
+  module(){return this.modules[this.tab];},
+  visible(){return this.data[this.tab].filter(row=>[this.caption(this.tab,row),...this.module.read.map(f=>this.display(row,f))]
+    .some(value=>String(value).toLowerCase().includes(this.filter.toLowerCase())));},
+ },
+ mounted(){this.reset();this.run(this.load);},
+ methods:{
+  async api(path,method='GET',body){
+   const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+   if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(e.error||'请求失败（HTTP '+r.status+'）');}
+   if(method==='GET')return r.json();
+  },
+  async run(action){
+   if(this.busy)return;
+   this.busy=true;this.message='';this.failed=false;
+   try{await action();}catch(e){this.message=e.message;this.failed=true;}finally{this.busy=false;}
+  },
+  async load(){
+   const keys=Object.keys(this.data).filter(key=>key!=='mistakes');
+   const result=await Promise.all(keys.map(key=>this.api(key)));
+   keys.forEach((key,index)=>this.data[key]=result[index]);await this.loadMistakes();
+  },
+  async loadMistakes(){this.data.mistakes=this.nickname?await this.api('mistakes?student='+encodeURIComponent(this.nickname)):[];},
+  identityChanged(){this.replying=null;return this.run(this.loadMistakes);},
+  needName(){if(!this.nickname)throw Error('请先填写演示昵称');},
+  reset(){this.editing=null;this.replying=null;this.draft=Object.fromEntries(this.module.fields.map(f=>[f.key,'']));},
+  switchTo(key){this.tab=key;this.filter='';this.message='';this.reset();},
+  prefill(key,field,id){this.switchTo(key);this.draft[field]=id;},
+  caption(key,row){
+   if(key==='courses')return row.classroom+' · '+row.title;
+   if(key==='submissions')return row.student+' · '+(this.data.assignments.find(a=>a.id===row.assignment_id)?.title||'答卷');
+   return row.title||row.student||row.reviewer||'记录 '+row.id;
+  },
+  display(row,f){
+   const value=row[f.key];
+   if(f.ref){const link=this.data[f.ref].find(item=>item.id===value);return link?this.caption(f.ref,link):value;}
+   if(f.key==='resolved')return value?'已订正':'待订正';
+   if(f.key==='peer_average')return value==null?'暂无评分':Number(value).toFixed(2);
+   return value??'';
+  },
+  edit(row){this.editing=row.id;this.draft=Object.fromEntries(this.module.fields.map(f=>[f.key,row[f.key]]));},
+  save(){return this.run(async()=>{
+   const body={...this.draft}, identity=this.module.identity;
+   if(identity){this.needName();body[identity]=this.nickname;}
+   await this.api(this.tab+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',body);
+   await this.done('已保存');
+  });},
+  remove(row){
+   if(!confirm('确认删除该记录？'))return;
+   return this.run(async()=>{await this.api(this.tab+'/'+row.id,'DELETE');await this.done('已删除');});
+  },
+  openReply(row){this.replying=row.id;this.replyText=this.tab==='questions'?row.answer||'':'';},
+  saveReply(){return this.run(async()=>{
+   this.needName();
+   if(this.tab==='posts')await this.api('replies','POST',{post_id:this.replying,author:this.nickname,content:this.replyText});
+   else await this.api('questions/'+this.replying+'/answer','POST',{teacher:this.nickname,answer:this.replyText});
+   await this.done('回复已保存');
+  });},
+  resolve(row){return this.run(async()=>{
+   this.needName();await this.api('mistakes/'+row.id+'/resolve','POST',{student:this.nickname,resolved:!row.resolved});
+   await this.loadMistakes();this.message='订正状态已更新';
+  });},
+  async done(message){this.reset();await this.load();this.message=message;},
+ },
+}).mount('#app');
+</script>
+</html>
